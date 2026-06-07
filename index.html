@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>World Map</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #111318; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; font-family: 'Courier New', monospace; }
+  #map-wrap { position: relative; width: 96vw; max-width: 1200px; background: #1a1d23; border-radius: 14px; overflow: hidden; border: 0.5px solid #2e3340; }
+  #map-header { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px 12px; border-bottom: 0.5px solid #2e3340; }
+  #map-title { font-size: 11px; letter-spacing: 0.2em; color: #4a7fa5; text-transform: uppercase; }
+  #country-display { font-size: 14px; color: #7ecfff; letter-spacing: 0.08em; min-height: 20px; transition: opacity 0.15s; }
+  #map-container { width: 100%; position: relative; cursor: crosshair; }
+  #map-container svg { display: block; width: 100%; height: auto; }
+  .country { fill: #2a3042; stroke: #3d4560; stroke-width: 0.4; cursor: pointer; transition: fill 0.12s, stroke 0.12s; }
+  .country:hover { fill: #1e6fa0; stroke: #4ab4e8; stroke-width: 0.8; }
+  .country.selected { fill: #1a5c8a; stroke: #7ecfff; stroke-width: 1; }
+  #scanline { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: repeating-linear-gradient(0deg, transparent, transparent 3px, rgba(0,0,0,0.03) 3px, rgba(0,0,0,0.03) 4px); pointer-events: none; }
+  #corner-tl, #corner-tr, #corner-bl, #corner-br { position: absolute; width: 14px; height: 14px; pointer-events: none; z-index: 2; }
+  #corner-tl { top: 8px; left: 8px; border-top: 1.5px solid #4a7fa5; border-left: 1.5px solid #4a7fa5; }
+  #corner-tr { top: 8px; right: 8px; border-top: 1.5px solid #4a7fa5; border-right: 1.5px solid #4a7fa5; }
+  #corner-bl { bottom: 8px; left: 8px; border-bottom: 1.5px solid #4a7fa5; border-left: 1.5px solid #4a7fa5; }
+  #corner-br { bottom: 8px; right: 8px; border-bottom: 1.5px solid #4a7fa5; border-right: 1.5px solid #4a7fa5; }
+  #map-footer { padding: 10px 24px; border-top: 0.5px solid #2e3340; display: flex; justify-content: space-between; align-items: center; }
+  #coord-display { font-size: 10px; color: #3d5266; letter-spacing: 0.12em; }
+  #click-count { font-size: 10px; color: #3d5266; letter-spacing: 0.08em; }
+  #selected-list { padding: 0 24px 14px; min-height: 0; max-height: 80px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag { background: #1a3a52; border: 0.5px solid #2a6080; color: #7ecfff; font-size: 10px; letter-spacing: 0.08em; padding: 3px 10px; border-radius: 20px; cursor: pointer; transition: background 0.1s; }
+  .tag:hover { background: #0f2a40; }
+  #reset-btn { background: none; border: 0.5px solid #3d4560; color: #4a7fa5; font-size: 10px; letter-spacing: 0.1em; padding: 4px 14px; border-radius: 20px; cursor: pointer; font-family: 'Courier New', monospace; text-transform: uppercase; transition: border-color 0.15s, color 0.15s; }
+  #reset-btn:hover { border-color: #7ecfff; color: #7ecfff; }
+  #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #4a7fa5; font-size: 11px; letter-spacing: 0.2em; text-transform: uppercase; }
+  #error-msg { display: none; padding: 20px 24px; color: #a05050; font-size: 11px; letter-spacing: 0.1em; text-align: center; }
+</style>
+</head>
+<body>
+<div id="map-wrap">
+  <div id="corner-tl"></div><div id="corner-tr"></div><div id="corner-bl"></div><div id="corner-br"></div>
+  <div id="map-header">
+    <span id="map-title">World Map // Interactive</span>
+    <span id="country-display">— hover a country —</span>
+  </div>
+  <div id="map-container">
+    <svg id="world-svg" viewBox="0 0 1010 665" xmlns="http://www.w3.org/2000/svg">
+      <text id="loading" x="505" y="332" text-anchor="middle" fill="#4a7fa5" font-size="14" font-family="Courier New, monospace" letter-spacing="3">LOADING MAP DATA...</text>
+    </svg>
+  </div>
+  <div id="scanline"></div>
+  <div id="map-footer">
+    <span id="coord-display">LAT —  LON —</span>
+    <div style="display:flex;align-items:center;gap:14px;">
+      <span id="click-count">0 selected</span>
+      <button id="reset-btn">Clear All</button>
+    </div>
+  </div>
+  <div id="selected-list"></div>
+  <div id="error-msg">Failed to load map data. Please refresh and try again.</div>
+</div>
+
+<script src="/lib/d3.min.js"></script>
+<script src="/lib/topojson-client.min.js"></script>
+<script>
+const svg = document.getElementById('world-svg');
+const display = document.getElementById('country-display');
+const coordDisplay = document.getElementById('coord-display');
+const clickCountEl = document.getElementById('click-count');
+const selectedList = document.getElementById('selected-list');
+const resetBtn = document.getElementById('reset-btn');
+const errorMsg = document.getElementById('error-msg');
+
+let selected = new Map(); // name -> path element
+let hovered = null;
+
+const projection = d3.geoNaturalEarth1().scale(153).translate([505, 340]);
+const pathGen = d3.geoPath().projection(projection);
+
+const names = {
+  "004":"Afghanistan","008":"Albania","012":"Algeria","024":"Angola","032":"Argentina",
+  "036":"Australia","040":"Austria","050":"Bangladesh","056":"Belgium","064":"Bhutan",
+  "068":"Bolivia","076":"Brazil","100":"Bulgaria","116":"Cambodia","120":"Cameroon",
+  "124":"Canada","152":"Chile","156":"China","170":"Colombia","180":"DR Congo",
+  "188":"Costa Rica","192":"Cuba","203":"Czech Republic","208":"Denmark","218":"Ecuador",
+  "818":"Egypt","231":"Ethiopia","246":"Finland","250":"France","276":"Germany",
+  "288":"Ghana","300":"Greece","320":"Guatemala","332":"Haiti","340":"Honduras",
+  "348":"Hungary","356":"India","360":"Indonesia","364":"Iran","368":"Iraq",
+  "372":"Ireland","376":"Israel","380":"Italy","392":"Japan","400":"Jordan",
+  "398":"Kazakhstan","404":"Kenya","410":"South Korea","418":"Laos","422":"Lebanon",
+  "434":"Libya","484":"Mexico","504":"Morocco","508":"Mozambique","524":"Nepal",
+  "528":"Netherlands","554":"New Zealand","566":"Nigeria","578":"Norway","586":"Pakistan",
+  "591":"Panama","598":"Papua New Guinea","604":"Peru","608":"Philippines","616":"Poland",
+  "620":"Portugal","642":"Romania","643":"Russia","682":"Saudi Arabia","686":"Senegal",
+  "706":"Somalia","710":"South Africa","724":"Spain","729":"Sudan","752":"Sweden",
+  "756":"Switzerland","760":"Syria","764":"Thailand","788":"Tunisia","792":"Turkey",
+  "800":"Uganda","804":"Ukraine","784":"UAE","826":"United Kingdom","840":"United States",
+  "858":"Uruguay","862":"Venezuela","704":"Vietnam","887":"Yemen","894":"Zambia","716":"Zimbabwe"
+};
+
+function updateSelectedList() {
+  selectedList.innerHTML = '';
+  selected.forEach((pathEl, name) => {
+    const tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = name;
+    tag.title = 'Click to deselect';
+    tag.addEventListener('click', () => {
+      pathEl.classList.remove('selected');
+      selected.delete(name);
+      updateSelectedList();
+    });
+    selectedList.appendChild(tag);
+  });
+  clickCountEl.textContent = `${selected.size} selected`;
+}
+
+resetBtn.addEventListener('click', () => {
+  selected.forEach((pathEl) => pathEl.classList.remove('selected'));
+  selected.clear();
+  updateSelectedList();
+  display.textContent = '— hover a country —';
+});
+
+fetch('/data/countries-110m.json')
+  .then(r => {
+    if (!r.ok) throw new Error('Network response was not ok');
+    return r.json();
+  })
+  .then(world => {
+    const loadingEl = document.getElementById('loading');
+    if (loadingEl) loadingEl.remove();
+
+    const features = topojson.feature(world, world.objects.countries).features;
+    const fragment = document.createDocumentFragment();
+
+    features.forEach(feature => {
+      const d = pathGen(feature);
+      if (!d) return;
+      const id = String(feature.id).padStart(3, '0');
+      const name = names[id] || null;
+
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      path.setAttribute('class', 'country');
+      if (name) path.setAttribute('data-name', name);
+
+      path.addEventListener('mouseenter', () => {
+        hovered = name;
+        display.textContent = name || '—';
+      });
+      path.addEventListener('mouseleave', () => {
+        hovered = null;
+        if (selected.size > 0) {
+          display.textContent = `${selected.size} selected`;
+        } else {
+          display.textContent = '— hover a country —';
+        }
+      });
+      path.addEventListener('click', () => {
+        if (!name) return;
+        if (selected.has(name)) {
+          selected.delete(name);
+          path.classList.remove('selected');
+        } else {
+          selected.set(name, path);
+          path.classList.add('selected');
+        }
+        display.textContent = name;
+        updateSelectedList();
+      });
+
+      fragment.appendChild(path);
+    });
+
+    svg.appendChild(fragment);
+  })
+  .catch(() => {
+    const loadingEl = document.getElementById('loading');
+    if (loadingEl) loadingEl.remove();
+    errorMsg.style.display = 'block';
+  });
+
+document.getElementById('map-container').addEventListener('mousemove', (e) => {
+  const rect = svg.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+  const scaleX = 1010 / rect.width;
+  const scaleY = 665 / rect.height;
+  const coords = projection.invert([x * scaleX, y * scaleY]);
+  if (coords && isFinite(coords[0]) && isFinite(coords[1])) {
+    const lon = Math.max(-180, Math.min(180, coords[0])).toFixed(1);
+    const lat = Math.max(-90, Math.min(90, coords[1])).toFixed(1);
+    coordDisplay.textContent = `LAT ${lat >= 0 ? '+' : ''}${lat}   LON ${lon >= 0 ? '+' : ''}${lon}`;
+  }
+});
+</script>
+</body>
+</html>
